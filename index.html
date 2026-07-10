@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>Tetris</title>
+<style>
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #111827;
+    font-family: system-ui, sans-serif;
+    color: #f3f4f6;
+  }
+  #wrap { display: flex; gap: 24px; align-items: flex-start; }
+  canvas { background: #1f2937; border: 2px solid #4b5563; }
+  #side { width: 140px; }
+  #side h1 { font-size: 20px; margin: 0 0 12px; }
+  #side p { margin: 4px 0; font-size: 14px; color: #9ca3af; }
+  #score { font-size: 28px; font-weight: bold; color: #fbbf24; }
+  #next { background: #1f2937; border: 2px solid #4b5563; margin-top: 8px; }
+  #overlay {
+    position: fixed; inset: 0; display: none;
+    align-items: center; justify-content: center;
+    background: rgba(0,0,0,0.7); font-size: 32px;
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="board" width="240" height="480"></canvas>
+  <div id="side">
+    <h1>TETRIS</h1>
+    <div id="score">0</div>
+    <p>Next</p>
+    <canvas id="next" width="100" height="100"></canvas>
+    <p>← → 이동<br>↓ 소프트 드롭<br>↑ 회전<br>Space 하드 드롭<br>P 일시정지</p>
+  </div>
+</div>
+<div id="overlay"><span id="overlayText">Game Over</span></div>
+<script>
+const COLS = 12, ROWS = 24, CELL = 20;
+const ctx = document.getElementById('board').getContext('2d');
+const nctx = document.getElementById('next').getContext('2d');
+const scoreEl = document.getElementById('score');
+const overlay = document.getElementById('overlay');
+const overlayText = document.getElementById('overlayText');
+
+const COLORS = [null, '#22d3ee', '#3b82f6', '#f97316', '#eab308', '#22c55e', '#a855f7', '#ef4444'];
+const SHAPES = [
+  [],
+  [[1,1,1,1]],
+  [[2,0,0],[2,2,2]],
+  [[0,0,3],[3,3,3]],
+  [[4,4],[4,4]],
+  [[0,5,5],[5,5,0]],
+  [[0,6,0],[6,6,6]],
+  [[7,7,0],[0,7,7]],
+];
+
+let board = Array.from({length: ROWS}, () => Array(COLS).fill(0));
+let current, next, pos, score = 0, dropInterval = 800, dropTimer = 0, lastTime = 0;
+let paused = false, gameOver = false;
+
+function randomPiece() {
+  const id = 1 + Math.floor(Math.random() * 7);
+  return SHAPES[id].map(row => [...row]);
+}
+
+function newPiece() {
+  current = next || randomPiece();
+  next = randomPiece();
+  pos = { x: Math.floor(COLS / 2) - Math.ceil(current[0].length / 2), y: 0 };
+  if (collides(current, pos)) {
+    gameOver = true;
+    overlayText.textContent = 'Game Over';
+    overlay.style.display = 'flex';
+  }
+}
+
+function collides(shape, p) {
+  for (let y = 0; y < shape.length; y++) {
+    for (let x = 0; x < shape[y].length; x++) {
+      if (!shape[y][x]) continue;
+      const nx = p.x + x, ny = p.y + y;
+      if (nx < 0 || nx >= COLS || ny >= ROWS) return true;
+      if (ny >= 0 && board[ny][nx]) return true;
+    }
+  }
+  return false;
+}
+
+function merge() {
+  current.forEach((row, y) => row.forEach((v, x) => {
+    if (v && pos.y + y >= 0) board[pos.y + y][pos.x + x] = v;
+  }));
+}
+
+function rotate(shape) {
+  const h = shape.length, w = shape[0].length;
+  const result = Array.from({length: w}, () => Array(h).fill(0));
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++)
+      result[x][h - 1 - y] = shape[y][x];
+  return result;
+}
+
+function clearLines() {
+  let cleared = 0;
+  outer:
+  for (let y = ROWS - 1; y >= 0; y--) {
+    for (let x = 0; x < COLS; x++) if (!board[y][x]) continue outer;
+    board.splice(y, 1);
+    board.unshift(Array(COLS).fill(0));
+    cleared++;
+    y++;
+  }
+  if (cleared) {
+    score += [0, 100, 300, 500, 800][cleared] || cleared * 200;
+    scoreEl.textContent = score;
+    dropInterval = Math.max(120, 800 - Math.floor(score / 500) * 50);
+  }
+}
+
+function drawCell(c, x, y, v) {
+  if (!v) return;
+  c.fillStyle = COLORS[v];
+  c.fillRect(x * CELL, y * CELL, CELL - 1, CELL - 1);
+}
+
+function draw() {
+  ctx.fillStyle = '#1f2937';
+  ctx.fillRect(0, 0, COLS * CELL, ROWS * CELL);
+  board.forEach((row, y) => row.forEach((v, x) => drawCell(ctx, x, y, v)));
+  current.forEach((row, y) => row.forEach((v, x) => drawCell(ctx, pos.x + x, pos.y + y, v)));
+
+  nctx.fillStyle = '#1f2937';
+  nctx.fillRect(0, 0, 100, 100);
+  const offX = Math.floor((5 - next[0].length) / 2), offY = Math.floor((5 - next.length) / 2);
+  next.forEach((row, y) => row.forEach((v, x) => drawCell(nctx, offX + x, offY + y, v)));
+}
+
+function move(dx) {
+  const p = { x: pos.x + dx, y: pos.y };
+  if (!collides(current, p)) pos = p;
+}
+
+function softDrop() {
+  const p = { x: pos.x, y: pos.y + 1 };
+  if (!collides(current, p)) { pos = p; return true; }
+  merge();
+  clearLines();
+  newPiece();
+  return false;
+}
+
+function hardDrop() {
+  while (softDrop()) {}
+}
+
+function tryRotate() {
+  const rotated = rotate(current);
+  const kicks = [0, -1, 1, -2, 2];
+  for (const k of kicks) {
+    const p = { x: pos.x + k, y: pos.y };
+    if (!collides(rotated, p)) { current = rotated; pos = p; return; }
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (gameOver) return;
+  if (e.key.toLowerCase() === 'p') { paused = !paused; return; }
+  if (paused) return;
+  switch (e.key) {
+    case 'ArrowLeft': move(-1); break;
+    case 'ArrowRight': move(1); break;
+    case 'ArrowDown': softDrop(); break;
+    case 'ArrowUp': tryRotate(); break;
+    case ' ': hardDrop(); e.preventDefault(); break;
+  }
+  draw();
+});
+
+function loop(time = 0) {
+  const delta = time - lastTime;
+  lastTime = time;
+  if (!gameOver && !paused) {
+    dropTimer += delta;
+    if (dropTimer > dropInterval) {
+      dropTimer = 0;
+      softDrop();
+    }
+    draw();
+  }
+  requestAnimationFrame(loop);
+}
+
+newPiece();
+draw();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
